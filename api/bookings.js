@@ -1,32 +1,10 @@
 const nodemailer = require('nodemailer');
 const { v4: uuidv4 } = require('uuid');
+const { isBookable } = require('../lib/hours');
+const { claim, release } = require('../lib/store');
 
-// Simple in-memory storage for bookings (same as check-availability.js)
-// In production, replace with database
-const bookings = new Map();
-
-function getBookings() {
-  return bookings;
-}
-
-function isTimeSlotAvailable(date, time, location) {
-  const bookingsMap = getBookings();
-  const slotKey = `${date}-${time}-${location}`;
-  return !bookingsMap.has(slotKey);
-}
-
-function reserveTimeSlot(date, time, location, bookingId) {
-  const bookingsMap = getBookings();
-  const slotKey = `${date}-${time}-${location}`;
-  
-  bookingsMap.set(slotKey, {
-    bookingId,
-    date,
-    time,
-    location,
-    reservedAt: new Date().toISOString()
-  });
-}
+// Customer text goes into an HTML email, so it is escaped first.
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 function setCors(res) {
   res.setHeader('Access-Control-Allow-Origin', process.env.CORS_ORIGIN || '*');
@@ -52,17 +30,11 @@ function validate(body) {
     'email', 'phone', 'vehicleMake', 'preferredDate', 'preferredTime'
   ];
   const missing = required.filter(k => !body || !String(body[k] || '').trim());
-
-  // Conditional: when businessPark is 'other', customBusinessPark is required
-  if ((body?.businessPark || '').trim().toLowerCase() === 'other' && !String(body?.customBusinessPark || '').trim()) {
+  const park = (body?.businessPark || '').trim().toLowerCase();
+  // 'other' (a named park or block) and 'private' (an address or the drop-off bay) carry the place in customBusinessPark.
+  if ((park === 'other' || park === 'private') && !String(body?.customBusinessPark || '').trim()) {
     missing.push('customBusinessPark');
   }
-
-  // Conditional: when businessPark is 'private', customBusinessPark is required (custom location)
-  if ((body?.businessPark || '').trim().toLowerCase() === 'private' && !String(body?.customBusinessPark || '').trim()) {
-    missing.push('customBusinessPark');
-  }
-
   return { ok: missing.length === 0, missing };
 }
 
@@ -74,115 +46,81 @@ module.exports = async (req, res) => {
   let data = {};
   try {
     data = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
-    console.log('Received booking request:', JSON.stringify(data, null, 2));
   } catch (err) {
-    console.error('JSON parse error:', err.message);
     return res.status(400).json({ error: 'Invalid JSON body' });
   }
 
   const v = validate(data);
   if (!v.ok) {
-    console.error('Validation failed:', { 
-      missing: v.missing, 
-      businessPark: data.businessPark,
-      customBusinessPark: data.customBusinessPark,
-      customBusinessParkLength: (data.customBusinessPark || '').length
-    });
-    return res.status(400).json({ 
-      error: 'Missing required fields', 
-      missing: v.missing,
-      received: Object.keys(data),
-      details: 'When businessPark is "private" or "other", customBusinessPark is also required',
-      debug: {
-        businessPark: data.businessPark,
-        customBusinessPark: data.customBusinessPark || '(empty)',
-        customBusinessParkLength: (data.customBusinessPark || '').length
-      }
-    });
-  }
-
-  // Check time slot availability before proceeding
-  const businessParkDisplay = (data.businessPark || '').toLowerCase() === 'other' || (data.businessPark || '').toLowerCase() === 'private'
-    ? (data.customBusinessPark || 'Custom Location')
-    : data.businessPark;
-
-  if (!isTimeSlotAvailable(data.preferredDate, data.preferredTime, businessParkDisplay)) {
-    return res.status(409).json({ 
-      error: 'Time slot is already booked',
-      message: 'This time slot is already booked. Please choose another time.',
-      date: data.preferredDate,
-      time: data.preferredTime,
-      location: businessParkDisplay
-    });
+    return res.status(400).json({ error: 'Missing required fields', missing: v.missing });
   }
 
   const {
-    service,
-    businessPark,
-    customBusinessPark,
-    firstName,
-    lastName,
-    email,
-    phone,
-    vehicleMake,
-    vehicleModel,
-    vehicleYear,
-    vehicleColor,
-    preferredDate,
-    preferredTime,
-    notes,
-    agreedToTerms
+    service, businessPark, customBusinessPark, firstName, lastName, email, phone,
+    vehicleMake, vehicleModel, vehicleYear, vehicleColor, preferredDate, preferredTime, notes, agreedToTerms
   } = data;
 
+  const park = (businessPark || '').toLowerCase();
+  const location = park === 'other' || park === 'private' ? (customBusinessPark || 'Custom Location') : businessPark;
+
+  // Opening hours: Saturday 9-6, Sunday 10-6, one-hour slots, from tomorrow on.
+  if (!isBookable(preferredDate, preferredTime)) {
+    return res.status(409).json({
+      error: 'Outside opening hours',
+      message: 'We are not open at that time. Please choose a Saturday or Sunday slot.',
+      date: preferredDate,
+      time: preferredTime
+    });
+  }
+
   const fullName = [firstName, lastName].filter(Boolean).join(' ').trim();
-  
-  // Generate unique booking ID
   const bookingId = uuidv4();
+
+  // One car at a time: claim the date and time first. With Redis this is SET NX, so two
+  // people pressing Book at the same moment cannot both get it.
+  const claimed = await claim(preferredDate, preferredTime, { bookingId, location, reservedAt: new Date().toISOString() });
+  if (!claimed) {
+    return res.status(409).json({
+      error: 'Time slot is already booked',
+      message: 'Someone has just booked that time. Please choose another.',
+      date: preferredDate,
+      time: preferredTime
+    });
+  }
 
   const html = `
     <h2>New Booking Request</h2>
-    <p><strong>Name:</strong> ${fullName}</p>
-    <p><strong>Email:</strong> ${email}</p>
-    <p><strong>Phone:</strong> ${phone}</p>
-    <p><strong>Service:</strong> ${service}</p>
-    <p><strong>Location:</strong> ${businessParkDisplay}</p>
+    <p><strong>Name:</strong> ${esc(fullName)}</p>
+    <p><strong>Email:</strong> ${esc(email)}</p>
+    <p><strong>Phone:</strong> ${esc(phone)}</p>
+    <p><strong>Service:</strong> ${esc(service)}</p>
+    <p><strong>Location:</strong> ${esc(location)}</p>
     <p><strong>Booking ID:</strong> ${bookingId}</p>
-    <p><strong>Date:</strong> ${preferredDate}</p>
-    <p><strong>Time:</strong> ${preferredTime}</p>
+    <p><strong>Date:</strong> ${esc(preferredDate)}</p>
+    <p><strong>Time:</strong> ${esc(preferredTime)}</p>
     <hr />
-    <p><strong>Vehicle Make:</strong> ${vehicleMake}</p>
-    ${vehicleModel ? `<p><strong>Vehicle Model:</strong> ${vehicleModel}</p>` : ''}
-    ${vehicleYear ? `<p><strong>Vehicle Year:</strong> ${vehicleYear}</p>` : ''}
-    ${vehicleColor ? `<p><strong>Vehicle Color:</strong> ${vehicleColor}</p>` : ''}
-    ${notes ? `<p><strong>Notes:</strong> ${notes}</p>` : ''}
+    <p><strong>Vehicle:</strong> ${esc(vehicleMake)}</p>
+    ${vehicleModel ? `<p><strong>Vehicle Model:</strong> ${esc(vehicleModel)}</p>` : ''}
+    ${vehicleYear ? `<p><strong>Vehicle Year:</strong> ${esc(vehicleYear)}</p>` : ''}
+    ${vehicleColor ? `<p><strong>Vehicle Color:</strong> ${esc(vehicleColor)}</p>` : ''}
+    ${notes ? `<p><strong>Notes:</strong> ${esc(notes)}</p>` : ''}
     <p><strong>Agreed To Terms:</strong> ${agreedToTerms ? 'Yes' : 'No'}</p>
   `;
 
   try {
-    // Reserve the time slot before sending email
-    reserveTimeSlot(preferredDate, preferredTime, businessParkDisplay, bookingId);
-    
     const transporter = createTransporter();
-    const to = process.env.NOTIFY_TO || process.env.EMAIL_USER;
-
     await transporter.sendMail({
       from: `"The Car Bath Website" <${process.env.EMAIL_USER}>`,
-      to,
+      to: process.env.NOTIFY_TO || process.env.EMAIL_USER,
       replyTo: email,
-      subject: `New Booking – ${service} – ${fullName}`,
+      subject: `New Booking – ${String(service).replace(/[\r\n]/g, ' ')} – ${fullName.replace(/[\r\n]/g, ' ')} – ${preferredDate} ${preferredTime}`,
       html
     });
-
-    return res.status(200).json({ 
-      ok: true, 
-      message: 'Booking email sent',
-      bookingId,
-      date: preferredDate,
-      time: preferredTime,
-      location: businessParkDisplay
-    });
+    return res.status(200).json({ ok: true, message: 'Booking email sent', bookingId, date: preferredDate, time: preferredTime, location });
   } catch (err) {
     console.error('Email error:', err);
+    // The email did not go, so the owner never heard of this booking: free the slot again.
+    await release(preferredDate, preferredTime).catch(() => {});
     return res.status(500).json({ ok: false, error: 'Failed to send email' });
   }
 };
