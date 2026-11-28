@@ -2,7 +2,11 @@
   "functions": {
     "api/*.js": {
       "memory": 256,
-      "maxDuration": 10
+      "maxDuration": 30
     }
-  }
+  },
+  "crons": [
+    { "path": "/api/remind-evening", "schedule": "0 16 * * *" },
+    { "path": "/api/remind-morning", "schedule": "0 5 * * *" }
+  ]
 }
