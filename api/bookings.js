@@ -71,7 +71,8 @@ module.exports = async (req, res) => {
     });
   }
 
-  const { name: serviceName, price } = serviceInfo(clean(data.service, 60));
+  // An SUV or bakkie pays more for a wash or a valet, so the price depends on the size chosen.
+  const { name: serviceName, price, size, priceNote } = serviceInfo(clean(data.service, 60), data.vehicleSize);
   const firstName = clean(data.firstName, 60);
   const lastName = clean(data.lastName, 60);
   const booking = {
@@ -80,6 +81,8 @@ module.exports = async (req, res) => {
     service: clean(data.service, 60),
     serviceName,
     price,
+    size,
+    priceNote,
     mode: modeOf(data, location),
     location,
     date,
