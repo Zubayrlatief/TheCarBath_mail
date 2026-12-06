@@ -7,6 +7,6 @@
   },
   "crons": [
     { "path": "/api/remind-evening", "schedule": "0 16 * * *" },
-    { "path": "/api/remind-morning", "schedule": "0 5 * * *" }
+    { "path": "/api/remind-morning", "schedule": "0 4 * * *" }
   ]
 }

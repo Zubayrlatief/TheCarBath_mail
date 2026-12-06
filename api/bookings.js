@@ -61,11 +61,11 @@ module.exports = async (req, res) => {
   const date = clean(data.preferredDate, 10);
   const time = clean(data.preferredTime, 5);
 
-  // Opening hours: Saturday 9-6, Sunday 10-6, one-hour slots, from tomorrow on.
+  // Opening hours: every day, 8am to 7pm, in one-hour slots, from tomorrow on.
   if (!isBookable(date, time)) {
     return res.status(409).json({
       error: 'Outside opening hours',
-      message: 'We are not open at that time. Please choose a Saturday or Sunday slot.',
+      message: 'We are not open at that time. Please choose a time between 8am and 6pm, from tomorrow on.',
       date,
       time
     });
