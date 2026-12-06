@@ -71,8 +71,10 @@ module.exports = async (req, res) => {
     });
   }
 
-  // An SUV or bakkie pays more for a wash or a valet, so the price depends on the size chosen.
-  const { name: serviceName, price, size, priceNote } = serviceInfo(clean(data.service, 60), data.vehicleSize);
+  // The price depends on the size of the vehicle (an SUV or bakkie pays more) and on the place:
+  // a visit to the client costs more than a car dropped at our bay.
+  const mode = modeOf(data, location);
+  const { name: serviceName, price, size, priceNote } = serviceInfo(clean(data.service, 60), data.vehicleSize, mode);
   const firstName = clean(data.firstName, 60);
   const lastName = clean(data.lastName, 60);
   const booking = {
@@ -83,7 +85,7 @@ module.exports = async (req, res) => {
     price,
     size,
     priceNote,
-    mode: modeOf(data, location),
+    mode,
     location,
     date,
     time,
