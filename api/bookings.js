@@ -2,8 +2,9 @@
 // Books a slot and confirms it straight away: the time is locked for everyone else, the client
 // gets a confirmation email with a calendar invite, and the team gets the booking.
 const { randomUUID } = require('crypto');
-const { isBookable } = require('../lib/hours');
-const { claim, release, saveBooking, deleteBooking, markOnce } = require('../lib/store');
+const { isBookable, todayInCapeTown } = require('../lib/hours');
+const { claim, release, saveBooking, deleteBooking, markOnce, bump } = require('../lib/store');
+const { cleanLabel, sourceKey } = require('../lib/numbers');
 const { serviceInfo } = require('../lib/services');
 const mail = require('../lib/mail');
 
@@ -97,6 +98,10 @@ module.exports = async (req, res) => {
     vehicle: [data.vehicleMake, data.vehicleModel, data.vehicleYear, data.vehicleColor].map((x) => clean(x, 80)).filter(Boolean).join(', '),
     notes: String(data.notes ?? '').trim().slice(0, 1000),
     agreedToTerms: Boolean(data.agreedToTerms),
+    // Where the client came from, as the website worked it out: "pamphlet / qr", "google.com / search", "direct".
+    // `source` is their first visit in the last 60 days, `sourceVisit` is this one.
+    source: cleanLabel(data.source),
+    sourceVisit: cleanLabel(data.sourceVisit),
   };
 
   // One car at a time: claim the date and time first. With Redis this is SET NX, so two
@@ -120,6 +125,13 @@ module.exports = async (req, res) => {
     await deleteBooking(booking).catch(() => {});
     await release(date, time).catch(() => {});
     return res.status(500).json({ ok: false, error: 'We could not complete your booking. Please try again, or WhatsApp us on 068 507 0088.' });
+  }
+
+  // One more booking in today's numbers, under where the client came from. Never worth failing a booking over.
+  try {
+    await bump(todayInCapeTown(), `booking|${sourceKey(booking.source)}`);
+  } catch (err) {
+    console.error('Booking counter failed:', err);
   }
 
   // The client's confirmation. If it fails the booking still stands: the team has it and can WhatsApp them.
