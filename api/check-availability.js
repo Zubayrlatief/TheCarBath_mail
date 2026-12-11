@@ -1,7 +1,7 @@
 // POST /api/check-availability { date, time }
 // One car at a time, so a slot is free when nobody holds that date and time anywhere,
-// and it is inside the opening hours.
-const { isBookable } = require('../lib/hours');
+// it is inside the opening hours, and it is still at least two hours away.
+const { whyNotBookable } = require('../lib/hours');
 const { takenOn } = require('../lib/store');
 
 module.exports = async (req, res) => {
@@ -20,8 +20,9 @@ module.exports = async (req, res) => {
   const { date, time } = data;
   if (!date || !time) return res.status(400).json({ error: 'Missing required fields', missing: ['date', 'time'].filter((f) => !data[f]) });
 
-  if (!isBookable(date, time)) {
-    return res.status(200).json({ available: false, date, time, reason: 'closed', message: 'We are not open at that time' });
+  const why = whyNotBookable(date, time);
+  if (why) {
+    return res.status(200).json({ available: false, date, time, reason: why, message: why === 'notice' ? 'That time is less than two hours away' : 'We are not open at that time' });
   }
   try {
     const taken = await takenOn(date, [time]);

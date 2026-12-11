@@ -2,7 +2,7 @@
 // Books a slot and confirms it straight away: the time is locked for everyone else, the client
 // gets a confirmation email with a calendar invite, and the team gets the booking.
 const { randomUUID } = require('crypto');
-const { isBookable, todayInCapeTown } = require('../lib/hours');
+const { clock, whyNotBookable, todayInCapeTown } = require('../lib/hours');
 const { claim, release, saveBooking, deleteBooking, markOnce, bump } = require('../lib/store');
 const { cleanLabel, sourceKey } = require('../lib/numbers');
 const { serviceInfo } = require('../lib/services');
@@ -62,11 +62,15 @@ module.exports = async (req, res) => {
   const date = clean(data.preferredDate, 10);
   const time = clean(data.preferredTime, 5);
 
-  // Opening hours: every day, 8am to 7pm, in one-hour slots, from tomorrow on.
-  if (!isBookable(date, time)) {
+  // Opening hours: every day, 8am to 7pm, in one-hour slots, booked at least two hours ahead.
+  const why = whyNotBookable(date, time);
+  if (why) {
     return res.status(409).json({
-      error: 'Outside opening hours',
-      message: 'We are not open at that time. Please choose a time between 8am and 6pm, from tomorrow on.',
+      error: why === 'notice' ? 'Too little notice' : 'Outside opening hours',
+      reason: why,
+      message: why === 'notice'
+        ? 'That time is less than two hours away, and we need two hours’ notice. Please choose a later time.'
+        : 'We are not open at that time. Please choose a time between 8am and 6pm.',
       date,
       time
     });
@@ -80,7 +84,7 @@ module.exports = async (req, res) => {
   const lastName = clean(data.lastName, 60);
   const booking = {
     id: randomUUID(),
-    createdAt: new Date().toISOString(),
+    createdAt: clock.now().toISOString(),
     service: clean(data.service, 60),
     serviceName,
     price,
