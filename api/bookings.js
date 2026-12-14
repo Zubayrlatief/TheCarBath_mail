@@ -79,7 +79,7 @@ module.exports = async (req, res) => {
   // The price depends on the size of the vehicle (an SUV or bakkie pays more) and on the place:
   // a visit to the client costs more than a car dropped at our bay.
   const mode = modeOf(data, location);
-  const { name: serviceName, price, size, priceNote } = serviceInfo(clean(data.service, 60), data.vehicleSize, mode);
+  const { name: serviceName, price, size, priceNote } = serviceInfo(clean(data.service, 60), data.vehicleSize);
   const firstName = clean(data.firstName, 60);
   const lastName = clean(data.lastName, 60);
   const booking = {
